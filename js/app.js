@@ -1369,7 +1369,31 @@ function hexToRgba(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+async function waitForMapLibraries(maxWaitMs = 10000) {
+  const startedAt = Date.now();
+
+  while (Date.now() - startedAt < maxWaitMs) {
+    const hasLeaflet = typeof window.L !== "undefined";
+    const hasMarkerCluster = hasLeaflet && typeof window.L.markerClusterGroup === "function";
+
+    if (hasLeaflet && hasMarkerCluster) {
+      return;
+    }
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+  }
+
+  if (typeof window.L === "undefined") {
+    throw new Error("Leaflet no se ha cargado.");
+  }
+
+  throw new Error("Leaflet MarkerCluster no se ha cargado.");
+}
+
 async function init() {
+  await waitForMapLibraries();
   initMap();
   bindEvents();
   applyAutoButtonState();
