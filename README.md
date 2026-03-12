@@ -1,57 +1,58 @@
-# Trenes Espana Tiempo Real
+# Trenes España Tiempo Real
 
-Proyecto web estatico que muestra trenes de larga y media distancia en Espana sobre un mapa, con actualizacion periodica y visualizacion de rutas activas.
+Visor web que muestra trenes de larga y media distancia sobre un mapa de España, con actualización continua y foco por tren/ruta.
 
-Esta pensado para publicarse tal cual en GitHub Pages, sin backend.
+## Qué ve el usuario
 
-## Que ve el usuario
+- Mapa interactivo con trenes activos.
+- Estado de retraso por color.
+- Lista de trenes y rutas activas.
+- Foco de mapa al seleccionar un tren.
+- Vista de ruta individual o de todas las rutas.
+- Páginas legales (`terms.html` y `privacy.html`).
 
-- Mapa interactivo de Espana con trenes en tiempo real.
-- Estado de trenes (en hora o con retraso).
-- Busqueda y filtros por tipo de servicio, retraso y accesibilidad.
-- Lista de trenes con modo resumen y opcion de ver todos.
-- Rutas activas dibujadas en el mapa.
-- Foco de ruta al seleccionar un tren.
-- Paginas legales incluidas (`terms.html` y `privacy.html`).
+## Cómo funciona por dentro
 
-## Como funciona por dentro
+- `js/app.js` gestiona mapa, filtros, rutas, tarjetas y refrescos.
+- La app consulta:
+  - `flotaLD.json` para posiciones y estado.
+  - `trenesConEstacionesLD.json` para trazados y paradas.
+- El frontend usa un proxy en misma origen para evitar CORS:
+  - `GET /api/renfe?url={url}`
 
-- `js/app.js` es el motor principal.
-- Se consulta periodicamente la flota de trenes (`flotaLD.json`) para posiciones y estado.
-- Se consultan rutas (`trenesConEstacionesLD.json`) para dibujar trazados y paradas.
-- El mapa usa Leaflet y clustering para mantener buena experiencia con muchos trenes.
-- El sistema intenta varias fuentes en fallback para evitar bloqueos de CORS en entornos estaticos.
-- Las estaciones se leen desde `estaciones.geojson` para resolver codigos a nombres.
+## Arquitectura recomendada para tiempo real
+
+No usar GitHub Pages como entorno principal si necesitas datos en segundos.
+
+Usa hosting con funciones edge/serverless (por ejemplo Cloudflare Pages + Functions) y expón:
+
+- `functions/api/renfe.js`
+- `worker.js` (entrypoint compatible con Cloudflare Workers)
+
+El endpoint filtra host/rutas permitidas de Renfe, desactiva caché fuerte y devuelve cabeceras CORS correctas.
 
 ## Estructura del proyecto
 
-- `index.html`: entrada principal de la aplicacion.
-- `css/styles.css`: estilos globales, responsive y componentes visuales.
-- `js/app.js`: logica de datos, mapa, filtros, rutas y UI.
-- `js/ga4.js`: analitica del sitio.
-- `terms.html`: terminos y condiciones.
-- `privacy.html`: politica de privacidad.
-- `estaciones.geojson` y `data/estaciones.geojson`: catalogo de estaciones.
+- `index.html`: entrada principal.
+- `css/styles.css`: estilos y responsive.
+- `js/app.js`: lógica del visor y refresco de datos.
+- `functions/api/renfe.js`: proxy edge para producción en vivo.
+- `worker.js`: entrypoint Worker.
+- `data/estaciones.geojson`: catálogo de estaciones.
+- `terms.html`: términos y condiciones.
+- `privacy.html`: política de privacidad.
 
-## Como usarlo en local
-
-Al ser estatico, solo necesitas levantar un servidor simple en la carpeta del proyecto.
-
-Ejemplo:
+## Uso local
 
 ```bash
 npx serve .
 ```
 
-Despues abre la URL local que te indique el servidor.
+Abre la URL local que te muestre el servidor.
 
-## Publicacion en GitHub Pages
+Para datos en vivo en local, expón también `/api/renfe` o define `window.__RENFE_PROXY_BASE__`.
 
-1. Sube el contenido del proyecto al repositorio.
-2. En GitHub, activa Pages desde la rama principal y carpeta raiz.
-3. Espera el despliegue y abre la URL publica de Pages.
-
-## Creditos
+## Créditos
 
 Desarrollado bajo **TECNO BROS Studios**.
 

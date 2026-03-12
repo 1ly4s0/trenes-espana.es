@@ -1,9 +1,9 @@
 ﻿const CONFIG = {
-  refreshMs: 15000,
-  routeRefreshMs: 300000,
+  refreshMs: 7000,
+  routeRefreshMs: 90000,
   maxListItems: 250,
   listPreviewCount: 12,
-  stationFile: "estaciones.geojson",
+  stationFile: "data/estaciones.geojson",
   renfeEndpoint: "https://tiempo-real.largorecorrido.renfe.com/renfe-visor/flotaLD.json",
   renfeRoutesEndpoint: "https://tiempo-real.largorecorrido.renfe.com/renfe-visor/trenesConEstacionesLD.json",
   spainBounds: [[27.2, -18.8], [44.6, 5.1]],
@@ -11,39 +11,73 @@
   initialZoom: 6
 };
 
+function isRenfeHost() {
+  return window.location.hostname.toLowerCase().includes("tiempo-real.largorecorrido.renfe.com");
+}
+
+function resolveCustomProxyBase() {
+  const fromWindow = typeof window.__RENFE_PROXY_BASE__ === "string"
+    ? window.__RENFE_PROXY_BASE__.trim()
+    : "";
+
+  if (fromWindow) {
+    return fromWindow;
+  }
+
+  const meta = document.querySelector('meta[name="renfe-proxy"]');
+  return typeof meta?.content === "string" ? meta.content.trim() : "";
+}
+
+function buildCustomProxyUrl(targetUrl) {
+  const base = resolveCustomProxyBase();
+  if (!base) {
+    return null;
+  }
+
+  if (base.includes("{url}")) {
+    return base.replace("{url}", encodeURIComponent(targetUrl));
+  }
+
+  if (base.endsWith("=") || base.endsWith("/")) {
+    return `${base}${encodeURIComponent(targetUrl)}`;
+  }
+
+  const separator = base.includes("?") ? "&" : "?";
+  return `${base}${separator}url=${encodeURIComponent(targetUrl)}`;
+}
+
 const SOURCES = [
+  {
+    id: "proxy_propio",
+    label: "Proxy propio",
+    isEnabled: () => Boolean(resolveCustomProxyBase()),
+    buildUrl: (targetUrl) => buildCustomProxyUrl(targetUrl),
+    parseMode: "json"
+  },
   {
     id: "directo",
     label: "Renfe directo",
+    isEnabled: () => isRenfeHost(),
     buildUrl: (targetUrl) => targetUrl,
-    parseMode: "json"
-  },
-  {
-    id: "allorigins_raw",
-    label: "AllOrigins raw",
-    buildUrl: (targetUrl) => `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-    parseMode: "json"
-  },
-  {
-    id: "allorigins_get",
-    label: "AllOrigins get",
-    buildUrl: (targetUrl) => `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`,
-    parseMode: "allorigins"
-  },
-  {
-    id: "corsproxy",
-    label: "Renfe CORS Proxy",
-    buildUrl: (targetUrl) => `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
     parseMode: "json"
   }
 ];
 
+function sourceIndexById(sourceId) {
+  const index = SOURCES.findIndex((source) => source.id === sourceId);
+  return index >= 0 ? index : 0;
+}
+
 function getInitialSourceIndex() {
-  const host = window.location.hostname.toLowerCase();
-  if (host.includes("tiempo-real.largorecorrido.renfe.com")) {
-    return 0;
+  if (resolveCustomProxyBase()) {
+    return sourceIndexById("proxy_propio");
   }
-  return 1;
+
+  if (isRenfeHost()) {
+    return sourceIndexById("directo");
+  }
+
+  return sourceIndexById("proxy_propio");
 }
 
 const TRAIN_PRODUCTS = [
@@ -115,7 +149,9 @@ const state = {
   routeDrawToken: 0,
   showAllTrains: false,
   showAllRoutesInMap: true,
-  routeBoundsByTrainId: new Map()
+  routeBoundsByTrainId: new Map(),
+  consecutiveFetchErrors: 0,
+  proxyRetryAt: 0
 };
 
 const els = {
@@ -295,7 +331,7 @@ function toggleBaseLayer() {
 
 async function locateUser() {
   if (!navigator.geolocation) {
-    showToast("El navegador no permite geolocalizacion.");
+    showToast("El navegador no permite geolocalización.");
     return;
   }
 
@@ -309,10 +345,10 @@ async function locateUser() {
         fillColor: "#0ea5e9",
         fillOpacity: 0.9,
         weight: 2
-      }).addTo(map).bindPopup("Tu ubicacion").openPopup();
+      }).addTo(map).bindPopup("Tu ubicación").openPopup();
     },
     () => {
-      showToast("No se pudo obtener tu ubicacion.");
+      showToast("No se pudo obtener tu ubicación.");
     },
     { enableHighAccuracy: true, timeout: 8000 }
   );
@@ -369,9 +405,21 @@ async function refreshFleetData() {
 
   try {
     const fleetData = await fetchFleetData();
+    state.consecutiveFetchErrors = 0;
     processFleetData(fleetData);
   } catch (error) {
-    showToast(`Error al actualizar datos: ${error.message}`);
+    state.consecutiveFetchErrors += 1;
+    console.warn("[Trenes] Error al actualizar datos:", error);
+
+    if (state.consecutiveFetchErrors >= 3 && state.autoRefresh) {
+      state.autoRefresh = false;
+      applyAutoButtonState();
+      scheduleRefresh();
+      showToast("Auto: OFF por errores de red seguidos. Revisa la conectividad del proxy.");
+      return;
+    }
+
+    showToast("No se pudieron cargar datos en vivo. Revisa el proxy.");
   } finally {
     state.fetchInFlight = false;
   }
@@ -397,7 +445,14 @@ async function fetchEndpointData(targetUrl, validator, timeoutMs) {
 
   for (const sourceIndex of order) {
     const source = SOURCES[sourceIndex];
+    if (source.isEnabled && !source.isEnabled()) {
+      continue;
+    }
+
     const sourceUrl = source.buildUrl(targetUrl);
+    if (!sourceUrl) {
+      continue;
+    }
 
     try {
       const payload = await fetchJsonWithTimeout(sourceUrl, timeoutMs);
@@ -406,12 +461,19 @@ async function fetchEndpointData(targetUrl, validator, timeoutMs) {
         throw new Error("respuesta sin formato valido");
       }
 
+      if (source.id === "proxy_propio") {
+        state.proxyRetryAt = 0;
+      }
+
       return {
         data,
         sourceIndex,
         sourceLabel: source.label
       };
     } catch (error) {
+      if (source.id === "proxy_propio") {
+        state.proxyRetryAt = Date.now() + 60000;
+      }
       failures.push(`${source.label}: ${error.message}`);
     }
   }
@@ -420,16 +482,35 @@ async function fetchEndpointData(targetUrl, validator, timeoutMs) {
 }
 
 function buildSourceOrder() {
-  const indexes = Array.from({ length: SOURCES.length }, (_, i) => i);
-  const preferred = state.sourceIndex;
-  const others = indexes.filter((index) => index !== preferred);
-  if (preferred === 0) {
-    return [preferred, ...others];
+  const enabledIndexes = SOURCES
+    .map((_, index) => index)
+    .filter((index) => !(SOURCES[index].isEnabled) || SOURCES[index].isEnabled());
+
+  if (enabledIndexes.length === 0) {
+    return [];
   }
 
-  const nonDirect = others.filter((index) => index !== 0);
-  const direct = others.filter((index) => index === 0);
-  return [preferred, ...nonDirect, ...direct];
+  const proxyIndex = sourceIndexById("proxy_propio");
+  if (enabledIndexes.includes(proxyIndex) && Date.now() >= state.proxyRetryAt) {
+    const ordered = [proxyIndex];
+    const directIndex = sourceIndexById("directo");
+
+    if (enabledIndexes.includes(directIndex)) {
+      ordered.push(directIndex);
+    }
+
+    for (const index of enabledIndexes) {
+      if (!ordered.includes(index)) {
+        ordered.push(index);
+      }
+    }
+
+    return ordered;
+  }
+
+  const preferred = enabledIndexes.includes(state.sourceIndex) ? state.sourceIndex : enabledIndexes[0];
+  const others = enabledIndexes.filter((index) => index !== preferred);
+  return [preferred, ...others];
 }
 
 async function fetchJsonWithTimeout(url, timeoutMs) {
@@ -440,6 +521,7 @@ async function fetchJsonWithTimeout(url, timeoutMs) {
     const response = await fetch(url, {
       method: "GET",
       mode: "cors",
+      credentials: "omit",
       cache: "no-store",
       signal: controller.signal
     });
@@ -460,15 +542,11 @@ async function fetchJsonWithTimeout(url, timeoutMs) {
 }
 
 function parseSourcePayload(payload, parseMode) {
-  if (parseMode !== "allorigins") {
-    return payload;
+  if (parseMode !== "json") {
+    throw new Error("modo de parseo no soportado");
   }
 
-  if (!payload || typeof payload.contents !== "string") {
-    throw new Error("formato de proxy no valido");
-  }
-
-  return JSON.parse(payload.contents);
+  return payload;
 }
 
 function processFleetData(data) {
@@ -884,7 +962,7 @@ function renderTrainList() {
   const hiddenCount = Math.max(0, sorted.length - listLimit);
   els.sidePanel.classList.toggle("expanded-trains", state.showAllTrains && sorted.length > CONFIG.listPreviewCount);
   if (hiddenCount > 0) {
-    els.btnToggleTrainList.textContent = state.showAllTrains ? "Mostrar menos trenes" : `Ver todos los trenes (${hiddenCount} mas)`;
+    els.btnToggleTrainList.textContent = state.showAllTrains ? "Mostrar menos trenes" : `Ver todos los trenes (${hiddenCount} más)`;
     els.btnToggleTrainList.classList.remove("hidden");
   } else {
     els.btnToggleTrainList.classList.add("hidden");
@@ -994,7 +1072,7 @@ function renderSelectedCard() {
     <div class="grid">
       <div><span>Origen</span><strong>${escapeHtml(stationName(train.codOrigen))}</strong></div>
       <div><span>Destino</span><strong>${escapeHtml(stationName(train.codDestino))}</strong></div>
-      <div><span>Proxima parada</span><strong>${escapeHtml(stationName(train.codEstSig))}</strong></div>
+      <div><span>Próxima parada</span><strong>${escapeHtml(stationName(train.codEstSig))}</strong></div>
       <div><span>Llegada prevista</span><strong>${escapeHtml(formatDateValue(train.horaLlegadaSigEst))}</strong></div>
       <div><span>Retraso</span><strong>${escapeHtml(formatDelay(delay))}</strong></div>
       <div><span>Accesible</span><strong>${train.accesible ? "Si" : "No"}</strong></div>
@@ -1120,7 +1198,7 @@ function buildPopupHtml(train) {
         <div><span>Origen</span><strong>${escapeHtml(stationName(train.codOrigen))}</strong></div>
         <div><span>Destino</span><strong>${escapeHtml(stationName(train.codDestino))}</strong></div>
         <div><span>Parada anterior</span><strong>${escapeHtml(stationName(train.codEstAnt))}</strong></div>
-        <div><span>Proxima parada</span><strong>${escapeHtml(stationName(train.codEstSig))}</strong></div>
+        <div><span>Próxima parada</span><strong>${escapeHtml(stationName(train.codEstSig))}</strong></div>
         <div><span>Llegada prevista</span><strong>${escapeHtml(formatDateValue(train.horaLlegadaSigEst))}</strong></div>
         <div><span>Retraso</span><strong>${escapeHtml(formatDelay(delay))}</strong></div>
       </div>
@@ -1129,25 +1207,15 @@ function buildPopupHtml(train) {
 }
 
 async function loadStationsIndex() {
-  const candidates = [CONFIG.stationFile, "data/estaciones.geojson"];
   let geojson = null;
-  let lastError = null;
-
-  for (const candidate of candidates) {
-    try {
-      const response = await fetch(candidate, { cache: "force-cache" });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      geojson = await response.json();
-      break;
-    } catch (error) {
-      lastError = error;
+  try {
+    const response = await fetch(CONFIG.stationFile, { cache: "force-cache" });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
     }
-  }
-
-  if (!geojson) {
-    showToast(`No se pudo cargar estaciones: ${lastError?.message || "error desconocido"}`);
+    geojson = await response.json();
+  } catch (error) {
+    showToast(`No se pudo cargar estaciones: ${error?.message || "error desconocido"}`);
     return;
   }
 
@@ -1316,4 +1384,5 @@ async function init() {
 init().catch((error) => {
   showToast(`Error de inicializacion: ${error.message}`);
 });
+
 
