@@ -18,7 +18,7 @@ Visor web que muestra trenes de larga y media distancia sobre un mapa de España
   - `flotaLD.json` para posiciones y estado.
   - `trenesConEstacionesLD.json` para trazados y paradas.
 - El frontend usa un proxy en misma origen para evitar CORS:
-  - `GET /api/renfe?url={url}`
+  - `GET /trenes/api/renfe?url={url}`
 
 ## Arquitectura recomendada para tiempo real
 
@@ -30,6 +30,7 @@ Usa hosting con funciones edge/serverless (por ejemplo Cloudflare Pages + Functi
 - `worker.js` (entrypoint compatible con Cloudflare Workers)
 
 El endpoint filtra host/rutas permitidas de Renfe, desactiva caché fuerte y devuelve cabeceras CORS correctas.
+Publica el Worker en la ruta `https://tu-dominio/trenes/*`.
 
 ## Estructura del proyecto
 
@@ -50,7 +51,7 @@ npx serve .
 
 Abre la URL local que te muestre el servidor.
 
-Para datos en vivo en local, expón también `/api/renfe` o define `window.__RENFE_PROXY_BASE__`.
+Para datos en vivo en local, expón también `/trenes/api/renfe` o define `window.__RENFE_PROXY_BASE__`.
 
 ## Créditos
 
